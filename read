@@ -1,0 +1,266 @@
+Kube Advisor Read-Only
+Quero criar um projeto chamado **Kube Advisor Read-Only**.
+
+O objetivo é construir um agente/serviço de análise para Kubernetes, inicialmente **100% read-only**, que rode dentro de um cluster Kubernetes e gere recomendações técnicas para SRE/Platform Engineers sobre:
+
+* rightsizing de pods
+* ausência ou má configuração de HPA
+* pods com restarts/OOMKilled
+* pods Pending por falta de recursos ou constraints
+* configurações ruins de requests/limits
+* análise de NodePools do Karpenter
+* análise de EC2NodeClasses do Karpenter
+* sugestões de melhoria para famílias/tipos EC2 usados pelo Karpenter
+* oportunidades de redução de custo e melhoria de binpacking
+
+O projeto final deve funcionar como um **Kubernetes Reliability Advisor**, não como um sistema autônomo que altera o cluster. Nesta primeira fase, ele deve apenas coletar dados, analisar e expor recomendações.
+
+## Requisitos principais
+
+Construir um serviço em Python com FastAPI que rode dentro do cluster Kubernetes.
+
+Estrutura sugerida:
+
+```text
+kube-advisor/
+├── app/
+│   ├── main.py
+│   ├── kubernetes_collector.py
+│   ├── prometheus_client.py
+│   ├── karpenter_collector.py
+│   ├── analyzer.py
+│   ├── recommendations.py
+│   └── models.py
+├── deploy/
+│   ├── namespace.yaml
+│   ├── serviceaccount.yaml
+│   ├── clusterrole.yaml
+│   ├── clusterrolebinding.yaml
+│   ├── deployment.yaml
+│   └── service.yaml
+├── Dockerfile
+├── requirements.txt
+└── README.md
+```
+
+## Comportamento esperado
+
+Criar uma API com pelo menos:
+
+```text
+GET /health
+GET /recommendations
+```
+
+`/health` deve retornar status básico.
+
+`/recommendations` deve coletar dados do cluster e retornar uma lista JSON de recomendações.
+
+Formato sugerido da recomendação:
+
+```json
+{
+  "type": "missing_hpa",
+  "namespace": "payments",
+  "target": "checkout-api",
+  "severity": "medium",
+  "confidence": "medium",
+  "finding": "Deployment has multiple replicas but no HPA.",
+  "evidence": {
+    "replicas": 3
+  },
+  "recommendation": "Evaluate adding an HPA if workload demand varies over time.",
+  "suggested_patch": null
+}
+```
+
+## Regras iniciais para implementar
+
+Implementar pelo menos estas regras:
+
+1. Detectar Deployments sem CPU/memory requests.
+2. Detectar Deployments com múltiplas réplicas e sem HPA.
+3. Detectar containers sem CPU request.
+4. Detectar containers sem memory request.
+5. Detectar NodePools do Karpenter com instance types muito restritos.
+6. Detectar NodePools sem `capacity-type`.
+7. Detectar pods em estado Pending.
+8. Detectar pods com muitos restarts, se possível via Kubernetes status ou Prometheus.
+
+## Integração Kubernetes
+
+Usar a biblioteca oficial Python:
+
+```text
+kubernetes
+```
+
+O serviço deve usar `load_incluster_config()` quando estiver dentro do cluster.
+
+Permissões devem ser read-only via RBAC.
+
+O ServiceAccount não deve ter acesso a Secrets.
+
+Recursos que deve conseguir ler:
+
+```text
+pods
+nodes
+namespaces
+events
+deployments
+statefulsets
+daemonsets
+replicasets
+horizontalpodautoscalers
+poddisruptionbudgets
+karpenter nodepools
+karpenter nodeclaims
+karpenter ec2nodeclasses
+```
+
+## Karpenter
+
+Adicionar suporte para ler CRDs do Karpenter usando `CustomObjectsApi`.
+
+Recursos:
+
+```text
+group: karpenter.sh
+version: v1
+plural: nodepools
+
+group: karpenter.sh
+version: v1
+plural: nodeclaims
+
+group: karpenter.k8s.aws
+version: v1
+plural: ec2nodeclasses
+```
+
+O analyzer deve identificar NodePools que fixam poucos instance types via:
+
+```text
+node.kubernetes.io/instance-type
+```
+
+E sugerir que, quando possível, o NodePool use constraints mais amplas, como:
+
+```text
+karpenter.k8s.aws/instance-family
+karpenter.k8s.aws/instance-generation
+karpenter.sh/capacity-type
+kubernetes.io/arch
+```
+
+## Prometheus
+
+Adicionar uma classe `PrometheusClient`, mas deixar a integração opcional via variável:
+
+```text
+PROMETHEUS_URL
+```
+
+Se `PROMETHEUS_URL` não estiver configurado, a aplicação deve continuar funcionando apenas com dados da Kubernetes API.
+
+Queries futuras:
+
+```text
+CPU p95 em 7 dias
+memory p95 em 7 dias
+container restarts
+OOMKilled
+pod pending
+node utilization
+```
+
+## Segurança
+
+Importante:
+
+* Não implementar ações de escrita.
+* Não executar `kubectl apply`.
+* Não alterar Deployments, HPAs ou NodePools.
+* Não criar modo automático ainda.
+* Não coletar Secrets.
+* Não expor tokens, env vars sensíveis ou dados confidenciais.
+* Todas as recomendações devem ser explicáveis com evidências.
+
+## Docker
+
+Criar Dockerfile baseado em Python 3.12 slim.
+
+A aplicação deve subir com:
+
+```bash
+uvicorn app.main:app --host 0.0.0.0 --port 8080
+```
+
+## Manifests Kubernetes
+
+Criar manifests em `deploy/` para:
+
+```text
+Namespace kube-advisor
+ServiceAccount kube-advisor
+ClusterRole read-only
+ClusterRoleBinding
+Deployment
+Service
+```
+
+O Deployment deve usar:
+
+```text
+serviceAccountName: kube-advisor
+containerPort: 8080
+```
+
+## README
+
+Criar README com:
+
+1. Visão geral do projeto.
+2. Arquitetura.
+3. Como rodar localmente.
+4. Como buildar a imagem.
+5. Como fazer deploy no Kubernetes.
+6. Como testar com port-forward.
+7. Exemplos de resposta da API.
+8. Limitações da versão inicial.
+9. Roadmap.
+
+## Primeiros passos de implementação
+
+1. Criar estrutura inicial do projeto.
+2. Implementar modelos Pydantic para Recommendation.
+3. Implementar FastAPI com `/health` e `/recommendations`.
+4. Implementar KubernetesCollector.
+5. Implementar coleta de Deployments, HPAs, Pods, Nodes e Karpenter NodePools.
+6. Implementar Analyzer com as primeiras regras.
+7. Criar manifests read-only.
+8. Criar Dockerfile.
+9. Criar README.
+10. Garantir que o app não quebre caso Karpenter ou Prometheus não existam no cluster.
+
+## Critérios de aceite
+
+O projeto será considerado funcional quando:
+
+* O container buildar corretamente.
+* A API responder `/health`.
+* A API responder `/recommendations`.
+* O serviço rodar dentro de um cluster Kubernetes.
+* O ServiceAccount tiver apenas permissões read-only.
+* O Advisor conseguir retornar recomendações básicas sobre Deployments.
+* O Advisor não falhar se Karpenter não estiver instalado.
+* O Advisor não falhar se `PROMETHEUS_URL` não estiver definido.
+* O README explicar como usar.
+* O código estiver organizado e legível.
+
+## Importante
+
+Nesta primeira versão, não usar LLM ainda.
+
+A arquitetura deve deixar espaço para uma futura camada de LLM, mas a primeira entrega deve ser determinística, baseada em regras objetivas e dados reais do cluster.
